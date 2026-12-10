@@ -9,6 +9,8 @@ import androidx.recyclerview.widget.RecyclerView
 
 class RowAdapter(
     private val onFsClick: (RowItem.FsFile) -> Unit,
+    private val onArchiveDirClick: (String) -> Unit,
+    private val onArchiveUpClick: (String) -> Unit,
     private val onEntryToggle: (Long, Boolean) -> Unit
 ) : RecyclerView.Adapter<RowAdapter.VH>() {
 
@@ -51,30 +53,39 @@ class RowAdapter(
                 }
                 holder.itemView.setOnClickListener { onFsClick(item) }
             }
+            is RowItem.ArchiveUpDir -> {
+                holder.cb.visibility = View.GONE
+                holder.title.text = ".. (Quay lại)"
+                holder.subtitle.text = if (item.parentSubDir.isEmpty()) "Thư mục gốc .b1" else "/${item.parentSubDir}"
+                holder.itemView.setOnClickListener { onArchiveUpClick(item.parentSubDir) }
+            }
             is RowItem.ArchiveEntry -> {
                 val e = item.entry
                 holder.cb.visibility = View.VISIBLE
                 holder.cb.setOnCheckedChangeListener(null)
                 holder.cb.isChecked = selectedIds.contains(e.id)
-                holder.title.text = if (e.isDir) "[DIR] ${e.path}" else e.path
+                holder.title.text = if (e.isDir) "[DIR] ${item.displayName}" else item.displayName
                 val comp = if (e.compression == 1) "LZMA" else "STORE"
                 holder.subtitle.text = if (e.isDir) {
-                    "Folder"
+                    "Thư mục (chạm để mở)"
                 } else {
-                    "${JsonParser.formatBytes(e.uncompressedSize)} (nén: ${JsonParser.formatBytes(e.compressedSize)} • $comp)"
-                }
-                val toggle = {
-                    val checked = !selectedIds.contains(e.id)
-                    if (checked) selectedIds.add(e.id) else selectedIds.remove(e.id)
-                    holder.cb.isChecked = checked
-                    onEntryToggle(e.id, checked)
+                    "${JsonParser.formatBytes(e.uncompressedSize)} ($comp)"
                 }
                 holder.cb.setOnClickListener {
                     val checked = holder.cb.isChecked
                     if (checked) selectedIds.add(e.id) else selectedIds.remove(e.id)
                     onEntryToggle(e.id, checked)
                 }
-                holder.itemView.setOnClickListener { toggle() }
+                holder.itemView.setOnClickListener {
+                    if (e.isDir) {
+                        onArchiveDirClick(e.path.trimEnd('/'))
+                    } else {
+                        val checked = !selectedIds.contains(e.id)
+                        if (checked) selectedIds.add(e.id) else selectedIds.remove(e.id)
+                        holder.cb.isChecked = checked
+                        onEntryToggle(e.id, checked)
+                    }
+                }
             }
         }
     }
