@@ -279,7 +279,9 @@ pub fn open_and_index(path: &Path) -> io::Result<B1ArchiveIndex> {
         let mtime = read_b1_u64_slice(&cat_bytes, &mut pos)?;
 
         // Folder thường không có trường size hoặc flags_raw == 0
-        let is_dir = flags_raw == 0 || rec_type == 2;
+        // Trong B1 v0.2: file có flags_raw == 1 (theo sau mtime là extra_raw + size).
+        // Thư mục có flags_raw != 1 và kết thúc ngay sau mtime (không có extra_raw / size).
+        let is_dir = flags_raw != 1;
         let size = if is_dir {
             0
         } else {
