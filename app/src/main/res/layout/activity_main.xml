@@ -1,0 +1,159 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:background="#FAFAFA">
+
+    <!-- Top Mode & Path Bar -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:padding="8dp"
+        android:background="#E3F2FD"
+        android:gravity="center_vertical">
+
+        <Button
+            android:id="@+id/btnBrowseMode"
+            android:layout_width="wrap_content"
+            android:layout_height="38dp"
+            android:text="Browser"
+            android:textSize="12sp"
+            android:paddingHorizontal="10dp" />
+
+        <TextView
+            android:id="@+id/tvCurrentPath"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:layout_marginStart="8dp"
+            android:text="/storage/emulated/0"
+            android:textSize="13sp"
+            android:textColor="#0D47A1"
+            android:ellipsize="start"
+            android:singleLine="true" />
+    </LinearLayout>
+
+    <!-- Search Bar (visible in Archive View) -->
+    <LinearLayout
+        android:id="@+id/layoutSearch"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:padding="6dp"
+        android:background="#FFFFFF"
+        android:visibility="gone"
+        android:gravity="center_vertical">
+
+        <EditText
+            android:id="@+id/etSearch"
+            android:layout_width="0dp"
+            android:layout_height="40dp"
+            android:layout_weight="1"
+            android:hint="Tìm nhanh tên file trong .b1..."
+            android:imeOptions="actionSearch"
+            android:inputType="text"
+            android:singleLine="true"
+            android:textSize="14sp" />
+
+        <Button
+            android:id="@+id/btnSearch"
+            android:layout_width="wrap_content"
+            android:layout_height="40dp"
+            android:text="Tìm"
+            android:textSize="12sp" />
+
+        <Button
+            android:id="@+id/btnClearSearch"
+            android:layout_width="wrap_content"
+            android:layout_height="40dp"
+            android:text="Xoá list"
+            android:textSize="12sp"
+            android:visibility="gone" />
+    </LinearLayout>
+
+    <!-- Persistent Search Banner -->
+    <TextView
+        android:id="@+id/tvSearchBanner"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="#FFF8E1"
+        android:textColor="#E65100"
+        android:paddingHorizontal="10dp"
+        android:paddingVertical="4dp"
+        android:textSize="12sp"
+        android:visibility="gone" />
+
+    <!-- Archive Action Toolbar -->
+    <HorizontalScrollView
+        android:id="@+id/layoutArchiveActions"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="#EEEEEE"
+        android:visibility="gone"
+        android:scrollbars="none">
+
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:padding="4dp">
+
+            <Button
+                android:id="@+id/btnExtractHere"
+                android:layout_width="wrap_content"
+                android:layout_height="36dp"
+                android:text="Extract Here"
+                android:textSize="11sp" />
+
+            <Button
+                android:id="@+id/btnExtractTo"
+                android:layout_width="wrap_content"
+                android:layout_height="36dp"
+                android:text="Extract To..."
+                android:textSize="11sp" />
+
+            <Button
+                android:id="@+id/btnAddFiles"
+                android:layout_width="wrap_content"
+                android:layout_height="36dp"
+                android:text="+ Add File"
+                android:textSize="11sp" />
+
+            <Button
+                android:id="@+id/btnDeleteSelected"
+                android:layout_width="wrap_content"
+                android:layout_height="36dp"
+                android:text="Delete"
+                android:textSize="11sp" />
+        </LinearLayout>
+    </HorizontalScrollView>
+
+    <!-- Progress bar -->
+    <ProgressBar
+        android:id="@+id/progressBar"
+        style="?android:attr/progressBarStyleHorizontal"
+        android:layout_width="match_parent"
+        android:layout_height="4dp"
+        android:indeterminate="true"
+        android:visibility="gone" />
+
+    <!-- Main List (File Browser or B1 Entries) -->
+    <androidx.recyclerview.widget.RecyclerView
+        android:id="@+id/recyclerView"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1" />
+
+    <!-- Status Footer -->
+    <TextView
+        android:id="@+id/tvStatus"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:padding="6dp"
+        android:background="#E0E0E0"
+        android:text="Sẵn sàng"
+        android:textSize="12sp"
+        android:textColor="#212121" />
+</LinearLayout>
