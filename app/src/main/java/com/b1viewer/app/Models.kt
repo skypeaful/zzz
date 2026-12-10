@@ -1,7 +1,6 @@
 package com.b1viewer.app
 
 import org.json.JSONArray
-import org.json.JSONObject
 import java.io.File
 
 data class B1EntryItem(
@@ -15,7 +14,8 @@ data class B1EntryItem(
 
 sealed class RowItem {
     data class FsFile(val file: File, val isParent: Boolean = false) : RowItem()
-    data class ArchiveEntry(val entry: B1EntryItem) : RowItem()
+    data class ArchiveUpDir(val parentSubDir: String) : RowItem()
+    data class ArchiveEntry(val entry: B1EntryItem, val displayName: String = entry.path) : RowItem()
 }
 
 object JsonParser {
