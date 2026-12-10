@@ -163,7 +163,7 @@ fn read_next_block<R: Read + Seek>(reader: &mut R, file_size: u64) -> io::Result
             let mut chk = [0u8; 4];
             reader.read_exact(&mut chk)?;
 
-            // Giải nén LZMA (nếu không có 8-byte uncompressed size header, chèn 0xFF*8 để lzma-rs giải nén tới EOS)
+            // Giải nén LZMA (chèn 8 byte 0xFF để lzma-rs giải nén tới EOS)
             let mut out = Vec::new();
             let mut lzma_stream = Vec::with_capacity(comp.len() + 8);
             if comp.len() >= 5 {
@@ -261,32 +261,30 @@ pub fn open_and_index(path: &Path) -> io::Result<B1ArchiveIndex> {
         }
 
         // Cấu trúc Catalog Entry chuẩn B1 v0.2:
-        // rec_type(1=file/obj), vol, blk_off, in_blk_off, obj_id, flags_raw, name_len, name, parent_id, mtime, extra_raw, size
+        // rec_type (1 = File, 3 = Folder), vol, blk_off, in_blk_off, obj_id, parent_raw, name_len, name, attr, mtime, extra_raw, [size nếu là File]
         let _vol = read_b1_u64_slice(&cat_bytes, &mut pos)?;
         let blk_off = read_b1_u64_slice(&cat_bytes, &mut pos)?;
         let in_blk_off = read_b1_u64_slice(&cat_bytes, &mut pos)?;
         let obj_id = read_b1_u64_slice(&cat_bytes, &mut pos)?;
-        let flags_raw = read_varint_raw_slice(&cat_bytes, &mut pos)?;
-        let name_len = read_b1_u64_slice(&cat_bytes, &mut pos)? as usize;
+        let parent_raw = read_varint_raw_slice(&cat_bytes, &mut pos)?;
+        let parent_id = if parent_raw == 1 { 0 } else { parent_raw >> 1 };
 
+        let name_len = read_b1_u64_slice(&cat_bytes, &mut pos)? as usize;
         if pos + name_len > cat_bytes.len() {
             break;
         }
         let name = String::from_utf8_lossy(&cat_bytes[pos..pos + name_len]).into_owned();
         pos += name_len;
 
-        let parent_id = read_b1_u64_slice(&cat_bytes, &mut pos)?;
+        let _attr = read_varint_raw_slice(&cat_bytes, &mut pos)?;
         let mtime = read_b1_u64_slice(&cat_bytes, &mut pos)?;
+        let _extra_raw = read_varint_raw_slice(&cat_bytes, &mut pos)?;
 
-                // Trong B1 v0.2:
-        // - File: ngay sau mtime là byte 0x01 (có payload), theo sau bởi size.
-        // - Thư mục: kết thúc ngay sau mtime (byte tiếp theo là rec_type của mục sau, vd 0x02, hoặc hết catalog).
-        let (is_dir, size) = if pos < cat_bytes.len() && cat_bytes[pos] == 0x01 {
-            pos += 1; // bỏ qua byte 0x01
-            let sz = read_b1_u64_slice(&cat_bytes, &mut pos)?;
-            (false, sz)
+        let is_dir = rec_type == 3 || rec_type == 2;
+        let size = if is_dir {
+            0
         } else {
-            (true, 0)
+            read_b1_u64_slice(&cat_bytes, &mut pos)?
         };
 
         id_to_name.insert(obj_id, (name.clone(), parent_id));
@@ -400,11 +398,11 @@ impl Read for B1BlockStream {
 fn skip_local_entry_header<R: Read>(stream: &mut R) -> io::Result<u64> {
     let _l_type = read_b1_u64(stream)?;
     let _l_id = read_b1_u64(stream)?;
-    let _l_flags = read_varint_raw(stream)?;
+    let _l_parent = read_varint_raw(stream)?;
     let l_nlen = read_b1_u64(stream)? as usize;
     let mut name_buf = vec![0u8; l_nlen];
     stream.read_exact(&mut name_buf)?;
-    let _l_parent = read_b1_u64(stream)?;
+    let _l_attr = read_varint_raw(stream)?;
     let _l_mtime = read_b1_u64(stream)?;
     let _l_extra = read_varint_raw(stream)?;
     let l_size = read_b1_u64(stream)?;
@@ -421,8 +419,23 @@ pub fn extract_entries(
     let mut extracted_count = 0usize;
     let extract_all = selected_ids.is_empty();
 
+    // Nếu người dùng tick vào 1 thư mục, tự động giải nén toàn bộ file con bên trong thư mục đó
+    let selected_dir_prefixes: Vec<String> = if extract_all {
+        Vec::new()
+    } else {
+        index
+            .entries
+            .iter()
+            .filter(|e| e.is_dir && selected_ids.contains(&e.id))
+            .map(|e| format!("{}/", e.path.trim_end_matches('/')))
+            .collect()
+    };
+
     for entry in &index.entries {
-        if !extract_all && !selected_ids.contains(&entry.id) {
+        let is_selected = extract_all
+            || selected_ids.contains(&entry.id)
+            || selected_dir_prefixes.iter().any(|p| entry.path.starts_with(p));
+        if !is_selected {
             continue;
         }
 
@@ -477,7 +490,6 @@ impl<W: Write + Seek> B1PlainBlockWriter<W> {
         })
     }
 
-    /// Trả về `(block_file_offset, in_block_offset)` của byte tiếp theo sẽ được ghi
     fn current_pointer(&self) -> (u64, u64) {
         (self.current_block_file_offset, self.buf.len() as u64)
     }
@@ -490,7 +502,6 @@ impl<W: Write + Seek> B1PlainBlockWriter<W> {
         adler.write_slice(&self.buf);
         let chk = adler.checksum();
 
-        // Block header: type=1 (0x02), chunk_len, data, 0x00, adler32_be
         write_b1_u64(&mut self.writer, BLOCK_TYPE_PLAIN)?;
         write_b1_u64(&mut self.writer, self.buf.len() as u64)?;
         self.writer.write_all(&self.buf)?;
@@ -536,17 +547,17 @@ impl<W: Write + Seek> B1PlainBlockWriter<W> {
     }
 }
 
-fn encode_local_header(id: u64, name: &str, parent_id: u64, mtime: u64, size: u64) -> io::Result<Vec<u8>> {
+fn encode_local_header(id: u64, name: &str, mtime: u64, size: u64) -> io::Result<Vec<u8>> {
     let mut v = Vec::new();
     write_b1_u64(&mut v, 2)?; // local file record type (0x04)
     write_b1_u64(&mut v, id)?;
-    write_varint_raw(&mut v, 1)?; // flags = file
+    write_varint_raw(&mut v, 1)?; // parent_raw = 0x01 (root)
     let nb = name.as_bytes();
     write_b1_u64(&mut v, nb.len() as u64)?;
     v.extend_from_slice(nb);
-    write_b1_u64(&mut v, parent_id)?;
+    write_varint_raw(&mut v, 0)?; // attr = 0
     write_b1_u64(&mut v, mtime)?;
-    write_varint_raw(&mut v, 1)?; // extra
+    write_varint_raw(&mut v, 1)?; // extra = 0x01
     write_b1_u64(&mut v, size)?;
     Ok(v)
 }
@@ -556,23 +567,22 @@ fn encode_catalog_record(
     in_blk_off: u64,
     id: u64,
     name: &str,
-    parent_id: u64,
     mtime: u64,
     size: u64,
 ) -> io::Result<Vec<u8>> {
     let mut v = Vec::new();
-    write_b1_u64(&mut v, 1)?; // catalog entry type
+    write_b1_u64(&mut v, 1)?; // catalog file entry type (0x02)
     write_b1_u64(&mut v, 1)?; // volume 1
     write_b1_u64(&mut v, blk_off)?;
     write_b1_u64(&mut v, in_blk_off)?;
     write_b1_u64(&mut v, id)?;
-    write_varint_raw(&mut v, 1)?; // flags = file
+    write_varint_raw(&mut v, 1)?; // parent_raw = 0x01 (root)
     let nb = name.as_bytes();
     write_b1_u64(&mut v, nb.len() as u64)?;
     v.extend_from_slice(nb);
-    write_b1_u64(&mut v, parent_id)?;
+    write_varint_raw(&mut v, 0)?; // attr = 0
     write_b1_u64(&mut v, mtime)?;
-    write_varint_raw(&mut v, 1)?; // extra
+    write_varint_raw(&mut v, 1)?; // extra = 0x01
     write_b1_u64(&mut v, size)?;
     Ok(v)
 }
@@ -580,12 +590,10 @@ fn encode_catalog_record(
 fn finish_b1_archive<W: Write + Seek>(mut writer: W, catalog_bytes: &[u8]) -> io::Result<()> {
     let cat_offset = writer.stream_position()?;
 
-    // Ghi Catalog block
     let mut cat_writer = B1PlainBlockWriter::new(writer)?;
     cat_writer.write_bytes(catalog_bytes)?;
     writer = cat_writer.into_inner()?;
 
-    // Ghi End-of-catalog block (1 byte 0x01) + byte kết thúc 0x01
     let mut end_adler = Adler32::new();
     end_adler.write_slice(&[0x01]);
     write_b1_u64(&mut writer, BLOCK_TYPE_PLAIN)?;
@@ -595,7 +603,6 @@ fn finish_b1_archive<W: Write + Seek>(mut writer: W, catalog_bytes: &[u8]) -> io
     writer.write_all(&end_adler.checksum().to_be_bytes())?;
     writer.write_all(&[0x01])?;
 
-    // Ghi Trailer chuẩn B1 v0.2
     let trailer = format!("c:1/{cat_offset}/0 b1:ae");
     writer.write_all(&[B1_SEP])?;
     writer.write_all(trailer.as_bytes())?;
@@ -620,7 +627,6 @@ pub fn add_files_to_archive(
         let mut catalog_buf = Vec::new();
         let mut next_id: u64 = 1;
 
-        // Giữ nguyên các entry cũ
         for entry in &index.entries {
             if entry.is_dir {
                 continue;
@@ -633,19 +639,18 @@ pub fn add_files_to_archive(
                 entry.in_block_offset,
             )?;
             let sz = skip_local_entry_header(&mut stream)?;
-            let lhdr = encode_local_header(entry.id, &entry.path, 0, entry.mtime, sz)?;
+            let lhdr = encode_local_header(entry.id, &entry.path, entry.mtime, sz)?;
             blk_writer.write_bytes(&lhdr)?;
             let mut limited = stream.take(sz);
             blk_writer.copy_from_reader(&mut limited)?;
 
-            let crec = encode_catalog_record(blk_off, in_blk_off, entry.id, &entry.path, 0, entry.mtime, sz)?;
+            let crec = encode_catalog_record(blk_off, in_blk_off, entry.id, &entry.path, entry.mtime, sz)?;
             catalog_buf.extend_from_slice(&crec);
             if entry.id >= next_id {
                 next_id = entry.id + 1;
             }
         }
 
-        // Thêm các file mới
         for p in file_paths {
             if !p.exists() || !p.is_file() {
                 continue;
@@ -658,11 +663,11 @@ pub fn add_files_to_archive(
             let sz = src.metadata()?.len();
             let (blk_off, in_blk_off) = blk_writer.current_pointer();
 
-            let lhdr = encode_local_header(next_id, &file_name, 0, 0, sz)?;
+            let lhdr = encode_local_header(next_id, &file_name, 0, sz)?;
             blk_writer.write_bytes(&lhdr)?;
             blk_writer.copy_from_reader(&mut src)?;
 
-            let crec = encode_catalog_record(blk_off, in_blk_off, next_id, &file_name, 0, 0, sz)?;
+            let crec = encode_catalog_record(blk_off, in_blk_off, next_id, &file_name, 0, sz)?;
             catalog_buf.extend_from_slice(&crec);
             next_id += 1;
         }
@@ -690,8 +695,18 @@ pub fn delete_entries_from_archive(
         let mut blk_writer = B1PlainBlockWriter::new(bw)?;
         let mut catalog_buf = Vec::new();
 
+        let deleted_dir_prefixes: Vec<String> = index
+            .entries
+            .iter()
+            .filter(|e| e.is_dir && delete_ids.contains(&e.id))
+            .map(|e| format!("{}/", e.path.trim_end_matches('/')))
+            .collect();
+
         for entry in &index.entries {
-            if entry.is_dir || delete_ids.contains(&entry.id) {
+            if entry.is_dir
+                || delete_ids.contains(&entry.id)
+                || deleted_dir_prefixes.iter().any(|p| entry.path.starts_with(p))
+            {
                 continue;
             }
             let (blk_off, in_blk_off) = blk_writer.current_pointer();
@@ -702,12 +717,12 @@ pub fn delete_entries_from_archive(
                 entry.in_block_offset,
             )?;
             let sz = skip_local_entry_header(&mut stream)?;
-            let lhdr = encode_local_header(entry.id, &entry.path, 0, entry.mtime, sz)?;
+            let lhdr = encode_local_header(entry.id, &entry.path, entry.mtime, sz)?;
             blk_writer.write_bytes(&lhdr)?;
             let mut limited = stream.take(sz);
             blk_writer.copy_from_reader(&mut limited)?;
 
-            let crec = encode_catalog_record(blk_off, in_blk_off, entry.id, &entry.path, 0, entry.mtime, sz)?;
+            let crec = encode_catalog_record(blk_off, in_blk_off, entry.id, &entry.path, entry.mtime, sz)?;
             catalog_buf.extend_from_slice(&crec);
         }
 
