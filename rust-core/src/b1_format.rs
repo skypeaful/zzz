@@ -278,15 +278,15 @@ pub fn open_and_index(path: &Path) -> io::Result<B1ArchiveIndex> {
         let parent_id = read_b1_u64_slice(&cat_bytes, &mut pos)?;
         let mtime = read_b1_u64_slice(&cat_bytes, &mut pos)?;
 
-        // Folder thường không có trường size hoặc flags_raw == 0
-        // Trong B1 v0.2: file có flags_raw == 1 (theo sau mtime là extra_raw + size).
-        // Thư mục có flags_raw != 1 và kết thúc ngay sau mtime (không có extra_raw / size).
-        let is_dir = flags_raw != 1;
-        let size = if is_dir {
-            0
+                // Trong B1 v0.2:
+        // - File: ngay sau mtime là byte 0x01 (có payload), theo sau bởi size.
+        // - Thư mục: kết thúc ngay sau mtime (byte tiếp theo là rec_type của mục sau, vd 0x02, hoặc hết catalog).
+        let (is_dir, size) = if pos < cat_bytes.len() && cat_bytes[pos] == 0x01 {
+            pos += 1; // bỏ qua byte 0x01
+            let sz = read_b1_u64_slice(&cat_bytes, &mut pos)?;
+            (false, sz)
         } else {
-            let _extra_raw = read_varint_raw_slice(&cat_bytes, &mut pos)?;
-            read_b1_u64_slice(&cat_bytes, &mut pos)?
+            (true, 0)
         };
 
         id_to_name.insert(obj_id, (name.clone(), parent_id));
