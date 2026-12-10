@@ -45,10 +45,11 @@ class MainActivity : AppCompatActivity() {
 
     private var currentDir: File = Environment.getExternalStorageDirectory()
     private var currentArchivePath: String? = null
+    private var currentArchiveSubDir: String = "" // Thư mục đang mở bên trong .b1
     private var inArchiveMode: Boolean = false
+    private var isSearchActive: Boolean = false
     private var allEntries: List<B1EntryItem> = emptyList()
 
-    // Picker to add external file(s) into the currently open .b1 archive
     private val addFilesLauncher = registerForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
@@ -82,6 +83,20 @@ class MainActivity : AppCompatActivity() {
                     Toast.makeText(this, "Chỉ mở file .b1", Toast.LENGTH_SHORT).show()
                 }
             },
+            onArchiveDirClick = { dirPath ->
+                if (isSearchActive) {
+                    // Nếu đang ở kết quả tìm kiếm mà chạm vào thư mục, mở thư mục đó
+                    isSearchActive = false
+                    tvSearchBanner.visibility = View.GONE
+                    btnClearSearch.visibility = View.GONE
+                }
+                currentArchiveSubDir = dirPath
+                renderCurrentArchiveDir()
+            },
+            onArchiveUpClick = { parentDir ->
+                currentArchiveSubDir = parentDir
+                renderCurrentArchiveDir()
+            },
             onEntryToggle = { _, _ ->
                 updateSelectionStatus()
             }
@@ -93,10 +108,24 @@ class MainActivity : AppCompatActivity() {
         setupListeners()
         ensureStoragePermission()
 
-        // Handle .b1 opened via default file association
         if (!handleIncomingIntent(intent)) {
             loadDirectory(currentDir)
         }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (inArchiveMode && !isSearchActive && currentArchiveSubDir.isNotEmpty()) {
+            val parent = currentArchiveSubDir.substringBeforeLast('/', "")
+            currentArchiveSubDir = parent
+            renderCurrentArchiveDir()
+            return
+        }
+        if (!inArchiveMode && currentDir.parentFile != null) {
+            loadDirectory(currentDir.parentFile!!)
+            return
+        }
+        super.onBackPressed()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -175,7 +204,6 @@ class MainActivity : AppCompatActivity() {
             openB1Archive(uri.path!!)
             return true
         }
-        // For content:// URIs, copy to cache so Rust can seek & stream fast
         setBusy(true, "Đang mở file .b1 từ ứng dụng ngoài...")
         executor.execute {
             try {
@@ -236,9 +264,7 @@ class MainActivity : AppCompatActivity() {
         layoutSearch.visibility = View.VISIBLE
         layoutArchiveActions.visibility = View.VISIBLE
         btnBrowseMode.text = "Browser"
-        tvCurrentPath.text = currentArchivePath ?: ""
 
-        // Restore persistent search state from Rust!
         executor.execute {
             val raw = B1Core.nativeGetSearchState()
             val obj = JSONObject(raw)
@@ -251,14 +277,76 @@ class MainActivity : AppCompatActivity() {
                         val res = JsonParser.parseEntries(data.getJSONArray("results"))
                         applySearchUi(q, res)
                     } else {
+                        isSearchActive = false
                         tvSearchBanner.visibility = View.GONE
                         btnClearSearch.visibility = View.GONE
-                        adapter.submitList(allEntries.map { RowItem.ArchiveEntry(it) })
-                        updateSelectionStatus()
+                        renderCurrentArchiveDir()
                     }
                 }
             }
         }
+    }
+
+    /**
+     * Hiển thị các thư mục & file con trực tiếp của `currentArchiveSubDir` bên trong file .b1
+     */
+    private fun renderCurrentArchiveDir() {
+        val arcName = currentArchivePath?.let { File(it).name } ?: ""
+        tvCurrentPath.text = if (currentArchiveSubDir.isEmpty()) {
+            arcName
+        } else {
+            "$arcName / $currentArchiveSubDir"
+        }
+
+        val prefix = if (currentArchiveSubDir.isEmpty()) "" else "$currentArchiveSubDir/"
+        val rows = ArrayList<RowItem>()
+
+        if (currentArchiveSubDir.isNotEmpty()) {
+            val parent = currentArchiveSubDir.substringBeforeLast('/', "")
+            rows.add(RowItem.ArchiveUpDir(parent))
+        }
+
+        val dirs = LinkedHashMap<String, B1EntryItem>()
+        val files = ArrayList<Pair<String, B1EntryItem>>()
+
+        for (e in allEntries) {
+            val cleanPath = e.path.trim('/')
+            if (prefix.isNotEmpty() && !cleanPath.startsWith(prefix)) continue
+            val rest = cleanPath.removePrefix(prefix)
+            if (rest.isEmpty()) continue
+
+            val slashIdx = rest.indexOf('/')
+            if (slashIdx == -1) {
+                if (e.isDir) {
+                    dirs[rest] = e
+                } else {
+                    files.add(rest to e)
+                }
+            } else {
+                // Nếu có file nằm sâu bên trong mà chưa có entry thư mục riêng, tự tổng hợp thư mục ảo
+                val subDirName = rest.substring(0, slashIdx)
+                if (!dirs.containsKey(subDirName)) {
+                    dirs[subDirName] = B1EntryItem(
+                        id = -subDirName.hashCode().toLong(),
+                        path = "$prefix$subDirName",
+                        isDir = true,
+                        uncompressedSize = 0,
+                        compressedSize = 0,
+                        compression = 0
+                    )
+                }
+            }
+        }
+
+        dirs.entries.sortedBy { it.key.lowercase() }.forEach { (name, entry) ->
+            rows.add(RowItem.ArchiveEntry(entry, displayName = name))
+        }
+        files.sortedBy { it.first.lowercase() }.forEach { (name, entry) ->
+            rows.add(RowItem.ArchiveEntry(entry, displayName = name))
+        }
+
+        adapter.submitList(rows, clearSelection = false)
+        updateSelectionStatus()
     }
 
     private fun openB1Archive(path: String) {
@@ -276,6 +364,8 @@ class MainActivity : AppCompatActivity() {
                 }
                 val data = obj.getJSONObject("data")
                 currentArchivePath = data.getString("archive_path")
+                currentArchiveSubDir = ""
+                isSearchActive = false
                 allEntries = JsonParser.parseEntries(data.getJSONArray("entries"))
                 etSearch.setText("")
                 tvSearchBanner.visibility = View.GONE
@@ -285,11 +375,11 @@ class MainActivity : AppCompatActivity() {
                 layoutSearch.visibility = View.VISIBLE
                 layoutArchiveActions.visibility = View.VISIBLE
                 btnBrowseMode.text = "Browser"
-                tvCurrentPath.text = currentArchivePath
 
-                adapter.submitList(allEntries.map { RowItem.ArchiveEntry(it) }, clearSelection = true)
+                adapter.selectedIds.clear()
+                renderCurrentArchiveDir()
                 val sizeStr = JsonParser.formatBytes(data.getLong("file_size"))
-                tvStatus.text = "Đã mở: ${allEntries.size} file • $sizeStr"
+                tvStatus.text = "Đã mở: ${allEntries.size} mục • $sizeStr"
             }
         }
     }
@@ -313,11 +403,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun applySearchUi(query: String, results: List<B1EntryItem>) {
+        isSearchActive = true
         etSearch.setText(query)
         btnClearSearch.visibility = View.VISIBLE
         tvSearchBanner.visibility = View.VISIBLE
-        tvSearchBanner.text = "Đang giữ kết quả tìm kiếm \"$query\" (${results.size} file) — bấm 'Xoá list' hoặc mở .b1 khác để xoá"
-        adapter.submitList(results.map { RowItem.ArchiveEntry(it) }, clearSelection = false)
+        tvSearchBanner.text = "Đang giữ kết quả tìm kiếm \"$query\" (${results.size} mục) — bấm 'Xoá list' hoặc mở .b1 khác để xoá"
+        adapter.submitList(results.map { RowItem.ArchiveEntry(it, displayName = it.path) }, clearSelection = false)
         tvStatus.text = "Tìm thấy ${results.size} kết quả"
     }
 
@@ -326,21 +417,24 @@ class MainActivity : AppCompatActivity() {
             val raw = B1Core.nativeClearSearch()
             val obj = JSONObject(raw)
             runOnUiThread {
+                isSearchActive = false
                 etSearch.setText("")
                 tvSearchBanner.visibility = View.GONE
                 btnClearSearch.visibility = View.GONE
                 if (obj.optBoolean("ok")) {
                     allEntries = JsonParser.parseEntries(obj.getJSONArray("data"))
-                    adapter.submitList(allEntries.map { RowItem.ArchiveEntry(it) }, clearSelection = true)
-                    tvStatus.text = "Đã xoá list tìm kiếm • ${allEntries.size} file"
+                    adapter.selectedIds.clear()
+                    renderCurrentArchiveDir()
+                    tvStatus.text = "Đã xoá list tìm kiếm • ${allEntries.size} mục"
                 }
             }
         }
     }
 
     private fun extractToFolder(destDir: String) {
-        val idsJson = JSONArray(adapter.selectedIds.toList()).toString()
-        val label = if (adapter.selectedIds.isEmpty()) "toàn bộ" else "${adapter.selectedIds.size} file"
+        val realIds = adapter.selectedIds.filter { it > 0 }
+        val idsJson = JSONArray(realIds).toString()
+        val label = if (realIds.isEmpty()) "toàn bộ" else "${realIds.size} mục"
         setBusy(true, "Đang giải nén $label vào $destDir...")
         executor.execute {
             val raw = B1Core.nativeExtract(destDir, idsJson)
@@ -398,11 +492,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun deleteSelectedEntries() {
-        if (adapter.selectedIds.isEmpty()) {
-            Toast.makeText(this, "Hãy chọn ít nhất 1 file để xoá", Toast.LENGTH_SHORT).show()
+        val ids = adapter.selectedIds.filter { it > 0 }
+        if (ids.isEmpty()) {
+            Toast.makeText(this, "Hãy chọn ít nhất 1 mục để xoá", Toast.LENGTH_SHORT).show()
             return
         }
-        val ids = adapter.selectedIds.toList()
         AlertDialog.Builder(this)
             .setTitle("Xoá khỏi .b1")
             .setMessage("Xoá ${ids.size} mục đã chọn khỏi file .b1?")
